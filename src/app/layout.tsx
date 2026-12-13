@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Providers } from "@/components/providers";
+import { sidebarBootstrapScript } from "@/components/sidebar-state-utils";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -17,12 +18,27 @@ export const metadata: Metadata = {
 	title: "Mailflare",
 	description: "Multi-tenant email on Cloudflare",
 	icons: { icon: "/api/branding/icon" },
+	robots: {
+		index: false,
+		follow: false,
+		noarchive: true,
+		nosnippet: true,
+		noimageindex: true,
+		googleBot: {
+			index: false,
+			follow: false,
+			noarchive: true,
+			nosnippet: true,
+			noimageindex: true,
+		},
+	},
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
 	return (
 		<html lang="en">
 			<head>
+				<script dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<link rel="icon" href="/api/branding/icon"></link>
 			</head>
 			<body className={`${geistSans.variable} ${geistMono.variable} antialiased light`}>

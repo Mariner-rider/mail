@@ -1,7 +1,7 @@
 import type { Message } from "@/hooks/types";
 import { authFetch } from "@/lib/auth/client";
-import { getEmailDisplayName } from "@/lib/email/address";
-import dayjs from "dayjs";
+import { getEmailDisplayName, splitEmailAddressList } from "@/lib/email/address";
+import { formatUserDate, getUserTimeZone, zonedDateFields } from "@/lib/time/utils";
 import type { MailboxOption } from "@/components/mailbox-provider";
 import type { EmailPageTitleInput } from "./types";
 import type { MessageFolderConfig } from "./types";
@@ -13,16 +13,30 @@ export function getMessageParty(
 	currentAccountName?: string,
 ) {
 	if (folder === "drafts") return "Draft";
-	if (folder === "sent") return message.toContactName ?? (message.toAddr ? getEmailDisplayName(message.toAddr) : "No recipient");
+	if (folder === "sent") return formatRecipientSummary(message.toAddr, message.toContactName);
 	if (message.direction === "outbound" && currentAccountName) return currentAccountName;
 	return message.fromContactName ?? (message.fromAddr ? getEmailDisplayName(message.fromAddr) : "Unknown sender");
+}
+
+/** "Maya Chen, +2" for a multi-recipient message, or just the one name. */
+export function formatRecipientSummary(toAddr: string, firstContactName?: string | null): string {
+	const entries = splitEmailAddressList(toAddr);
+	if (entries.length === 0) return "No recipient";
+	const first = firstContactName ?? getEmailDisplayName(entries[0]);
+	return entries.length > 1 ? `${first}, +${entries.length - 1}` : first;
 }
 
 export function getMessagePartyClassName(message: Message, folder: MessageFolderConfig["folder"]) {
 	if (folder === "drafts") return "truncate font-semibold text-red-600";
 
-	const unread = message.direction === "inbound" && !message.read;
+	const unread = isMessageListRowUnread(message);
 	return `truncate ${unread ? "font-bold text-neutral-900" : "text-neutral-800"}`;
+}
+
+/** A grouped row is read only after every message represented by it is read. */
+export function isMessageListRowUnread(message: Message): boolean {
+	if (message.threadMessageIds) return (message.threadUnread ?? 0) > 0;
+	return message.direction === "inbound" && !message.read;
 }
 
 export function getMessagePreview(message: Message, folder: MessageFolderConfig["folder"]) {
@@ -31,10 +45,12 @@ export function getMessagePreview(message: Message, folder: MessageFolderConfig[
 }
 
 export function formatMessageListTimestamp(createdAt: string): string {
-	const date = dayjs(createdAt);
-	if (date.isSame(dayjs(), "day")) return date.format("hh:mm A");
-	if (date.isSame(dayjs(), "year")) return date.format("MMM DD");
-	return date.format("MMM DD, YYYY");
+	const zone = getUserTimeZone();
+	const date = zonedDateFields(new Date(createdAt), zone);
+	const today = zonedDateFields(new Date(), zone);
+	if (date.toISOString().slice(0, 10) === today.toISOString().slice(0, 10)) return formatUserDate(createdAt, { hour: "2-digit", minute: "2-digit" });
+	if (date.getUTCFullYear() === today.getUTCFullYear()) return formatUserDate(createdAt, { month: "short", day: "2-digit" });
+	return formatUserDate(createdAt, { month: "short", day: "2-digit", year: "numeric" });
 }
 
 export function getPageRange(offset: number, count: number, total: number): PageRange {
@@ -57,6 +73,7 @@ export function getEmailPageTitleCount(total: number, unread: number): number {
 }
 
 export function formatEmailPageTitle({ location, total, unread, emailAddress }: EmailPageTitleInput): string {
+	if (location === "Inbox") return unread > 0 ? `Inbox (${unread})` : "Inbox";
 	const count = getEmailPageTitleCount(total, unread);
 	const suffix = emailAddress ? ` - ${emailAddress}` : "";
 	return `${location} (${count})${suffix}`;

@@ -7,9 +7,12 @@ export type SessionUser = {
 	forwardingEmail: string | null;
 	passwordHash: string;
 	name: string;
+	timeZone: string | null;
 	role: UserRole;
 	disabled: boolean;
 	canManageMailboxes: boolean;
+	keyboardShortcutsEnabled: boolean;
+	spamProtectionEnabled: boolean;
 	createdByUserId: string | null;
 	createdAt: Date;
 };

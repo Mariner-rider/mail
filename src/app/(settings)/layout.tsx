@@ -12,6 +12,7 @@ import { MailboxSelector } from "@/components/mailbox-selector";
 import { LicenseIndicator } from "@/components/license-indicator";
 import { DashboardNav } from "@/components/dashboard-nav";
 import { SidebarProvider } from "@/components/sidebar-state";
+import { ShortcutsProvider } from "@/components/shortcuts";
 
 export default function DashboardLayout({
   children,
@@ -24,8 +25,9 @@ export default function DashboardLayout({
       <MailboxProvider>
         <ComposeProvider>
           <MailSearchProvider>
-            <div className="grid h-[100dvh] grid-cols-[var(--sidebar-width)_minmax(0,1fr)] overflow-hidden bg-[#f6f8fc] transition-[grid-template-columns] duration-200">
-              <aside className="min-h-0 overflow-y-auto overscroll-contain px-3 py-4 [scrollbar-gutter:stable]">
+            <ShortcutsProvider>
+            <div className="grid h-[100dvh] grid-cols-[72px_minmax(0,1fr)] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] overflow-hidden bg-[#f6f8fc] transition-[grid-template-columns]" style={{ transitionDuration: "var(--sidebar-transition-duration)" }}>
+              <aside className="z-30 w-[var(--sidebar-width)] min-h-0 bg-[#f6f8fc] overflow-y-auto overscroll-contain px-3 py-4 [scrollbar-gutter:stable]">
                 <DashboardNav />
               </aside>
               <div className="flex min-h-0 min-w-0 flex-col">
@@ -46,6 +48,7 @@ export default function DashboardLayout({
               </div>
               <FloatingComposer />
             </div>
+            </ShortcutsProvider>
           </MailSearchProvider>
         </ComposeProvider>
       </MailboxProvider>
