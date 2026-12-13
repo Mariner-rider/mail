@@ -2,25 +2,41 @@ name: Dashboard Update
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Release tag or full commit SHA to install. Empty installs the latest release.
+        required: false
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   update:
     runs-on: ubuntu-latest
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      UPDATE_SOURCE_REPOSITORY: ${{ vars.UPDATE_SOURCE_REPOSITORY || 'hieunc229/mailflare' }}
+      UPDATE_SOURCE_REPOSITORY: ${{ vars.UPDATE_SOURCE_REPOSITORY || 'coworkinc/mailflare' }}
 
     steps:
+      - name: Check update token
+        env:
+          UPDATE_TOKEN: ${{ secrets.MAILFLARE_UPDATE_TOKEN }}
+        run: |
+          if [ -z "${UPDATE_TOKEN}" ]; then
+            echo "::error::Add MAILFLARE_UPDATE_TOKEN as a repository Actions secret."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ secrets.MAILFLARE_UPDATE_TOKEN }}
 
-      - name: Merge upstream changes
+      - name: Replace repository with upstream source
+        env:
+          TARGET: ${{ inputs.target }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "mailflare-update"
@@ -34,31 +50,43 @@ jobs:
           fi
           git fetch --no-tags upstream
 
-          upstream_branch="$(git remote show upstream | sed -n 's/.*HEAD branch: //p')"
-          if [ -z "${upstream_branch}" ]; then
-            echo "::error::Could not resolve the default branch of ${UPDATE_SOURCE_REPOSITORY}."
+          target="${TARGET}"
+          if [ -z "${target}" ]; then
+            target="$(gh api "repos/${UPDATE_SOURCE_REPOSITORY}/releases/latest" --jq .tag_name)"
+          fi
+          if [[ "${target}" =~ ^[0-9a-f]{40}$ ]]; then
+            # A commit must be part of the upstream default branch.
+            upstream_branch="$(git remote show upstream | sed -n 's/.*HEAD branch: //p')"
+            git merge-base --is-ancestor "${target}" "upstream/${upstream_branch}" || { echo "::error::${target} is not on the upstream default branch."; exit 1; }
+            upstream_ref="${target}"
+          elif [[ "${target}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            # Otherwise it must be a tag with a published release.
+            gh api "repos/${UPDATE_SOURCE_REPOSITORY}/releases/tags/${target}" --silent || { echo "::error::${target} is not a release of ${UPDATE_SOURCE_REPOSITORY}."; exit 1; }
+            git fetch --no-tags upstream "refs/tags/${target}"
+            upstream_ref="$(git rev-parse "FETCH_HEAD^{commit}")"
+          else
+            echo "::error::Invalid update target."
             exit 1
           fi
-          echo "Merging upstream/${upstream_branch} into ${GITHUB_REF_NAME}."
+          echo "Replacing ${GITHUB_REF_NAME} with ${target} (${upstream_ref})."
 
-          # A merge keeps local modifications instead of overwriting them, and
-          # stops on conflict rather than silently discarding local work.
-          if ! git merge --no-edit "upstream/${upstream_branch}"; then
-            git merge --abort || true
-            echo "::error::Merge conflict with upstream/${upstream_branch}. Resolve it locally and push."
-            exit 1
+          # Keep the installation repository's commit history while replacing
+          # its complete tracked tree with the target upstream tree.
+          # The config file is the installation's own (which plugins are built, and at which release); upstream's copy is
+          # only a starting point, so the replacement would overwrite it. Keep the installation's copy across the update.
+          if git cat-file -e "HEAD:mailflare.config.json" 2>/dev/null; then
+            git show "HEAD:mailflare.config.json" > "${RUNNER_TEMP}/mailflare.config.json"
           fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install dependencies
-        run: npm install --no-package-lock
-
-      - name: Apply database migrations
-        run: npx wrangler d1 migrations apply DB --remote
+          git read-tree --reset -u "${upstream_ref}"
+          if [ -f "${RUNNER_TEMP}/mailflare.config.json" ]; then
+            cp "${RUNNER_TEMP}/mailflare.config.json" mailflare.config.json
+            git add mailflare.config.json
+          fi
+          if git diff --cached --quiet; then
+            echo "Repository is already up to date."
+            exit 0
+          fi
+          git commit -m "Update Mailflare from ${UPDATE_SOURCE_REPOSITORY}@${target}"
 
       - name: Push update
         run: |
