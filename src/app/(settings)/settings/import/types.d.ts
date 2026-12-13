@@ -1,10 +1,3 @@
-export type ImportResult = {
-	imported?: number;
-	skipped?: number;
-	errors?: string[];
-	error?: string;
-};
-
 export type ImapFormState = {
 	host: string;
 	port: string;
@@ -13,6 +6,7 @@ export type ImapFormState = {
 	password: string;
 	folder: string;
 	limit: string;
+	importAll: boolean;
 };
 
 export type ImportSourceSection = "inbox" | "sent" | "drafts" | "archived" | "spam" | "trash" | "others";

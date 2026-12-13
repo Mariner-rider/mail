@@ -1,8 +1,9 @@
+import type { ImportJobSummary } from "@/lib/import/jobs-types";
 import { authFetch } from "@/lib/auth/client";
+import { getMailboxFolders, invalidateFolderCache } from "@/lib/folders/client";
 import type {
 	ImapFormState,
 	ImportFolderSummary,
-	ImportResult,
 	ImportSourceItem,
 	ImportSourceOption,
 	ImportSourceSection,
@@ -84,40 +85,50 @@ export async function ensureImportDestination(
 	});
 	const data = (await response.json()) as ImportFolderSummary & { error?: string };
 	if (!response.ok) throw new Error(data.error ?? `Unable to create folder ${source.folderName}`);
+	invalidateFolderCache();
 	return `folder:${data.id}`;
 }
 
 async function fetchMailboxFolders(mailboxId: string): Promise<ImportFolderSummary[]> {
-	const params = new URLSearchParams({ mailboxId });
-	const response = await authFetch(`/api/folders?${params.toString()}`);
-	const data = (await response.json()) as { folders?: ImportFolderSummary[]; error?: string };
-	if (!response.ok) throw new Error(data.error ?? "Unable to load folders");
+	const data = await getMailboxFolders<{ folders?: ImportFolderSummary[] }>(mailboxId);
 	return data.folders ?? [];
 }
 
-export async function importFromImap(
+export async function startImapImport(
 	mailboxId: string,
 	form: ImapFormState,
-	destination: string,
-): Promise<ImportResult> {
+	sources: { folder: string; destination: string }[],
+): Promise<ImportJobSummary> {
 	const response = await authFetch("/api/import/imap", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
 			mailboxId,
-			destination,
+			sources,
 			host: form.host,
 			port: Number(form.port),
 			secure: form.secure,
 			username: form.username,
 			password: form.password,
-			folder: form.folder,
 			limit: Number(form.limit),
+			importAll: form.importAll,
 		}),
 	});
-	const data = (await response.json()) as ImportResult;
-	if (!response.ok) throw new Error(data.error ?? "IMAP import failed");
-	return data;
+	const data = (await response.json()) as { job?: ImportJobSummary; error?: string };
+	if (!response.ok || !data.job) throw new Error(data.error ?? "IMAP import failed");
+	return data.job;
+}
+
+export async function fetchImportJobs(): Promise<ImportJobSummary[]> {
+	const response = await authFetch("/api/import/jobs");
+	if (!response.ok) throw new Error("Unable to load imports");
+	return ((await response.json()) as { jobs?: ImportJobSummary[] }).jobs ?? [];
+}
+
+/** Cancels a running import, or removes a finished one from the list. */
+export async function removeImportJob(id: string): Promise<void> {
+	const response = await authFetch(`/api/import/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
+	if (!response.ok) throw new Error("Unable to update the import");
 }
 
 export async function fetchImapFolders(form: ImapFormState): Promise<string[]> {
@@ -137,11 +148,6 @@ export async function fetchImapFolders(form: ImapFormState): Promise<string[]> {
 	return data.folders ?? [];
 }
 
-export function formatImportResult(result: ImportResult | null): string {
-	if (!result) return "";
-	return `${result.imported ?? 0} imported, ${result.skipped ?? 0} skipped`;
-}
-
 function findFolderMatch(folders: string[], aliases: string[]): string | null {
 	const normalizedAliases = aliases.map(normalizeFolderName);
 	return folders.find((folder) => normalizedAliases.includes(normalizeFolderName(folder))) ?? null;
@@ -149,11 +155,11 @@ function findFolderMatch(folders: string[], aliases: string[]): string | null {
 
 function getFolderAliases(section: ImportSourceSection): string[] {
 	if (section === "inbox") return ["INBOX", "Inbox"];
-	if (section === "sent") return ["Sent", "Sent Mail", "[Gmail]/Sent Mail", "Sent Items"];
+	if (section === "sent") return ["Sent", "Sent Mail", "[Gmail]/Sent Mail", "Sent Items", "Sent Messages"];
 	if (section === "drafts") return ["Drafts", "[Gmail]/Drafts"];
 	if (section === "archived") return ["Archive", "Archived", "[Gmail]/All Mail"];
 	if (section === "spam") return ["Spam", "Junk", "Junk Email", "[Gmail]/Spam"];
-	if (section === "trash") return ["Trash", "Deleted", "Deleted Items", "[Gmail]/Trash"];
+	if (section === "trash") return ["Trash", "Deleted", "Deleted Items", "Deleted Messages", "[Gmail]/Trash"];
 	return [];
 }
 
