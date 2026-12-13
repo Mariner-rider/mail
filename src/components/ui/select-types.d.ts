@@ -1,3 +1,1 @@
-import type * as React from "react";
-
-export type SelectProps = React.ComponentProps<"select">;
+export type * from "@/design-system/primitives/select-types";
