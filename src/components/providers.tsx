@@ -4,13 +4,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { clearMailboxClientState } from "@/components/mailbox-provider-utils";
 import { BrandingProvider } from "@/components/branding-provider";
+import type { Branding } from "@/lib/branding/types";
 import { NewMessagePopup } from "@/components/new-message-popup";
+import { PwaServiceWorker } from "@/components/pwa-service-worker";
+import { ThemeSync } from "@/components/theme-sync";
 import { useMessagePolling } from "@/hooks/use-message-polling";
 import { clearMessageClientState } from "@/hooks/utils";
 import { clearMessageDetailCache } from "@/lib/messages/detail-cache";
+import { clearCurrentUserCache } from "@/hooks/use-current-user";
 import { AUTH_SESSION_CHANGED_EVENT } from "@/lib/auth/client";
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ children, initialBranding }: { children: React.ReactNode; initialBranding?: Branding }) {
 	const realtime = useMessagePolling();
 
 	const [client] = useState(
@@ -33,6 +37,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 			clearMailboxClientState();
 			clearMessageClientState();
 			clearMessageDetailCache();
+			clearCurrentUserCache();
 		}
 
 		window.addEventListener(AUTH_SESSION_CHANGED_EVENT, resetUserScopedState);
@@ -41,14 +46,18 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
 	return (
 		<QueryClientProvider client={client}>
-			<BrandingProvider>
+			<BrandingProvider initialBranding={initialBranding}>
+				<PwaServiceWorker />
 				{children}
-				{realtime.notification && (
-					<NewMessagePopup
-						notification={realtime.notification}
-						onDismiss={realtime.dismissNotification}
-					/>
-				)}
+				<ThemeSync />
+				<div role="status" aria-live="polite">
+					{realtime.notification && (
+						<NewMessagePopup
+							notification={realtime.notification}
+							onDismiss={realtime.dismissNotification}
+						/>
+					)}
+				</div>
 			</BrandingProvider>
 		</QueryClientProvider>
 	);
