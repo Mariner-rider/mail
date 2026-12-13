@@ -1,6 +1,10 @@
 import { getDb } from "@/db";
 import { recordRuleMatch, resolveInboundAddress, type RoutingDecision } from "@/lib/email/routing";
-import { MAILFLARE_FORWARDED_HEADER } from "@/lib/email/account-forwarding";
+import { matchReportAddress } from "@/lib/deliverability/report-address";
+import { forwardedMarker, MAILFLARE_FORWARDED_HEADER } from "@/lib/email/account-forwarding";
+
+/** A routing decision, or `report`: DMARC report mail, which only the report queue consumer may touch. */
+export type IncomingDecision = RoutingDecision | { action: "report" };
 
 /**
  * Resolves the routing decision for a live inbound message. Used by the Worker `email`
@@ -12,10 +16,19 @@ export async function resolveIncomingMail(
 	env: CloudflareEnv,
 	from: string,
 	to: string,
-): Promise<RoutingDecision | null> {
+	headers?: { subject?: string | null; from?: string | null; alreadyForwarded?: boolean; all?: Record<string, string> },
+): Promise<IncomingDecision | null> {
 	try {
 		const db = getDb(env);
-		const decision = await resolveInboundAddress(db, to, from);
+		// A DMARC report address is never a mailbox: no reject or forward rule (a catch-all included), and no account
+		// forwarding, may apply to it. Callers store it and queue it for the report consumer, nothing else.
+		if (await matchReportAddress(env, to)) return { action: "report" };
+		const decision = await resolveInboundAddress(db, to, from, {
+			headers: headers?.all,
+			// A message that already went through a forward is never forwarded again by a
+			// mailbox rule, so two inboxes forwarding to each other cannot loop.
+			mailboxForwards: headers?.alreadyForwarded ? undefined : { subject: headers?.subject, from: headers?.from },
+		});
 		if (decision?.ruleId) {
 			await recordRuleMatch(db, decision.ruleId).catch(() => undefined);
 		}
@@ -33,12 +46,13 @@ export async function resolveIncomingMail(
  * The destination must be a verified destination address in Cloudflare Email Routing.
  */
 export async function forwardMessage(
+	env: CloudflareEnv,
 	message: ForwardableEmailMessage,
 	destination: string,
 ): Promise<boolean> {
 	try {
 		const headers = new Headers();
-		headers.set(MAILFLARE_FORWARDED_HEADER, "1");
+		headers.set(MAILFLARE_FORWARDED_HEADER, await forwardedMarker(env));
 		await message.forward(destination, headers);
 		return true;
 	} catch (error) {

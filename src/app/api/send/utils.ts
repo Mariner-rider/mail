@@ -1,20 +1,25 @@
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { readFormDataBody, readJsonBody } from "@/lib/http/request";
 import type { SendRequestPayload } from "./types";
-
-const MAX_SEND_REQUEST_SIZE = 30 * 1024 * 1024;
+import { parseFollowUpDays } from "@/lib/follow-ups/follow-up-utils";
 
 function getOptionalFormValue(form: FormData, key: string): string | undefined {
 	const value = form.get(key);
 	return typeof value === "string" && value ? value : undefined;
 }
 
-export async function parseSendRequest(request: Request): Promise<SendRequestPayload> {
+export function isPastSchedule(value: string | undefined, now = Date.now()): boolean {
+	if (!value) return false;
+	const time = new Date(value).getTime();
+	return !Number.isFinite(time) || time < now - 60_000;
+}
+
+export async function parseSendRequest(request: Request, maxBytes: number): Promise<SendRequestPayload> {
 	if (!request.headers.get("content-type")?.includes("multipart/form-data")) {
-		return readJsonBody<SendRequestPayload>(request, MAX_SEND_REQUEST_SIZE);
+		return readJsonBody<SendRequestPayload>(request, maxBytes);
 	}
 
-	const form = await readFormDataBody(request, MAX_SEND_REQUEST_SIZE);
+	const form = await readFormDataBody(request, maxBytes);
 	const attachments: AttachmentContent[] = [];
 	for (const value of form.getAll("attachments")) {
 		if (!(value instanceof File) || value.size === 0) continue;
@@ -29,6 +34,16 @@ export async function parseSendRequest(request: Request): Promise<SendRequestPay
 	return {
 		from: String(form.get("from") ?? ""),
 		to: String(form.get("to") ?? ""),
+		cc: getOptionalFormValue(form, "cc"),
+		bcc: getOptionalFormValue(form, "bcc"),
+		inReplyTo: getOptionalFormValue(form, "inReplyTo"),
+		references: getOptionalFormValue(form, "references"),
+		threadId: getOptionalFormValue(form, "threadId"),
+		draftId: getOptionalFormValue(form, "draftId"),
+		scheduledAt: getOptionalFormValue(form, "scheduledAt"),
+		undoSend: form.get("undoSend") === "true",
+		trackOpens: form.get("trackOpens") === "true",
+		followUpDays: parseFollowUpDays(form.get("followUpDays")) ?? undefined,
 		subject: String(form.get("subject") ?? ""),
 		text: getOptionalFormValue(form, "text"),
 		html: getOptionalFormValue(form, "html"),
