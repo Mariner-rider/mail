@@ -1,4 +1,6 @@
+import { defaultTranslator, type Translator } from "@/lib/i18n/utils";
 import { authFetch } from "@/lib/auth/client";
+import { getMailboxFolders, invalidateFolderCache } from "@/lib/folders/client";
 import type {
 	ImapFormState,
 	ImportFolderSummary,
@@ -84,14 +86,12 @@ export async function ensureImportDestination(
 	});
 	const data = (await response.json()) as ImportFolderSummary & { error?: string };
 	if (!response.ok) throw new Error(data.error ?? `Unable to create folder ${source.folderName}`);
+	invalidateFolderCache();
 	return `folder:${data.id}`;
 }
 
 async function fetchMailboxFolders(mailboxId: string): Promise<ImportFolderSummary[]> {
-	const params = new URLSearchParams({ mailboxId });
-	const response = await authFetch(`/api/folders?${params.toString()}`);
-	const data = (await response.json()) as { folders?: ImportFolderSummary[]; error?: string };
-	if (!response.ok) throw new Error(data.error ?? "Unable to load folders");
+	const data = await getMailboxFolders<{ folders?: ImportFolderSummary[] }>(mailboxId);
 	return data.folders ?? [];
 }
 
@@ -99,6 +99,7 @@ export async function importFromImap(
 	mailboxId: string,
 	form: ImapFormState,
 	destination: string,
+	offset = 0,
 ): Promise<ImportResult> {
 	const response = await authFetch("/api/import/imap", {
 		method: "POST",
@@ -113,11 +114,22 @@ export async function importFromImap(
 			password: form.password,
 			folder: form.folder,
 			limit: Number(form.limit),
+			offset,
 		}),
 	});
-	const data = (await response.json()) as ImportResult;
+	const data = await readImportJson<ImportResult>(response);
 	if (!response.ok) throw new Error(data.error ?? "IMAP import failed");
 	return data;
+}
+
+async function readImportJson<T extends { error?: string }>(response: Response): Promise<T> {
+	const text = await response.text();
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		const status = response.status === 503 ? "the Worker exceeded its resource limits" : `HTTP ${response.status}`;
+		throw new Error(`Import request failed (${status}). Try again with a smaller batch size.`);
+	}
 }
 
 export async function fetchImapFolders(form: ImapFormState): Promise<string[]> {
@@ -132,14 +144,14 @@ export async function fetchImapFolders(form: ImapFormState): Promise<string[]> {
 			password: form.password,
 		}),
 	});
-	const data = (await response.json()) as { folders?: string[]; error?: string };
+	const data = await readImportJson<{ folders?: string[]; error?: string }>(response);
 	if (!response.ok) throw new Error(data.error ?? "Unable to list IMAP folders");
 	return data.folders ?? [];
 }
 
-export function formatImportResult(result: ImportResult | null): string {
+export function formatImportResult(result: ImportResult | null, t: Translator = defaultTranslator): string {
 	if (!result) return "";
-	return `${result.imported ?? 0} imported, ${result.skipped ?? 0} skipped`;
+	return t("import.summary", { imported: result.imported ?? 0, skipped: result.skipped ?? 0 });
 }
 
 function findFolderMatch(folders: string[], aliases: string[]): string | null {
@@ -149,11 +161,11 @@ function findFolderMatch(folders: string[], aliases: string[]): string | null {
 
 function getFolderAliases(section: ImportSourceSection): string[] {
 	if (section === "inbox") return ["INBOX", "Inbox"];
-	if (section === "sent") return ["Sent", "Sent Mail", "[Gmail]/Sent Mail", "Sent Items"];
+	if (section === "sent") return ["Sent", "Sent Mail", "[Gmail]/Sent Mail", "Sent Items", "Sent Messages"];
 	if (section === "drafts") return ["Drafts", "[Gmail]/Drafts"];
 	if (section === "archived") return ["Archive", "Archived", "[Gmail]/All Mail"];
 	if (section === "spam") return ["Spam", "Junk", "Junk Email", "[Gmail]/Spam"];
-	if (section === "trash") return ["Trash", "Deleted", "Deleted Items", "[Gmail]/Trash"];
+	if (section === "trash") return ["Trash", "Deleted", "Deleted Items", "Deleted Messages", "[Gmail]/Trash", "[Gmail]/Bin"];
 	return [];
 }
 
