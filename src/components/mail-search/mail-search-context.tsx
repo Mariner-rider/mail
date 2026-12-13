@@ -1,22 +1,27 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { MailSearchContextValue } from "./types";
 
 const MailSearchContext = createContext<MailSearchContextValue | null>(null);
 
+const DEFAULT_SEARCH_VALUE: MailSearchContextValue = {
+	query: "",
+	setQuery: () => undefined,
+};
+
 export function useMailSearch() {
 	const ctx = useContext(MailSearchContext);
-	if (!ctx) throw new Error("useMailSearch must be used within MailSearchProvider");
-	return ctx;
+	return ctx ?? DEFAULT_SEARCH_VALUE;
 }
 
 export function MailSearchProvider({ children }: { children: ReactNode }) {
 	const [query, setQuery] = useState("");
+	const value = useMemo(() => ({ query, setQuery }), [query]);
 
 	return (
-		<MailSearchContext.Provider value={{ query, setQuery }}>
+		<MailSearchContext.Provider value={value}>
 			{children}
 		</MailSearchContext.Provider>
 	);

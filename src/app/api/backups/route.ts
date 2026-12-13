@@ -1,33 +1,21 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { getDb } from "@/db";
-import { backups } from "@/db/schema";
-import { assertAdmin } from "@/lib/auth/admin";
-import { requireUser } from "@/lib/auth/cookies";
-import { getD1ExportConfigurationStatus } from "@/lib/backups/export";
+import { getBackupConfigurationStatus } from "@/lib/backups/export";
+import { runDatabaseBackup } from "@/lib/backups/runner";
 import {
 	createBackupRecord,
 	getBackupSettings,
 	listBackups,
 	updateBackupSettings,
 } from "@/lib/backups/service";
-import {
-	BackupWorkflowUnavailableError,
-	getBackupWorkflowBinding,
-} from "@/lib/backups/utils";
-import { getEnv } from "@/lib/cloudflare";
+import { authorizeBackupAdmin } from "./admin";
 import { parseBackupSettingsInput } from "./utils";
-
-async function requireAdmin(request: Request) {
-	const env = getEnv();
-	const user = await requireUser(env, request);
-	assertAdmin(user);
-	return { env, user };
-}
+import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 
 export async function GET(request: Request) {
+	const auth = await authorizeBackupAdmin(request);
+	if (auth.error) return auth.error;
+	const { env } = auth;
 	try {
-		const { env } = await requireAdmin(request);
 		const [settings, backupList] = await Promise.all([
 			getBackupSettings(env),
 			listBackups(env),
@@ -35,47 +23,39 @@ export async function GET(request: Request) {
 		return NextResponse.json({
 			settings,
 			backups: backupList,
-			configuration: getD1ExportConfigurationStatus(env),
+			configuration: getBackupConfigurationStatus(env),
 		});
 	} catch {
-		return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+		return NextResponse.json({ error: "Could not load backups" }, { status: 500 });
 	}
 }
 
 export async function PUT(request: Request) {
+	const auth = await authorizeBackupAdmin(request);
+	if (auth.error) return auth.error;
+	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
+	const body = await request.json().catch(() => null);
+	const input = parseBackupSettingsInput(body);
+	if (!input) return NextResponse.json({ error: "Invalid backup settings" }, { status: 400 });
 	try {
-		const { env } = await requireAdmin(request);
-		const input = parseBackupSettingsInput(await request.json());
-		if (!input) return NextResponse.json({ error: "Invalid backup settings" }, { status: 400 });
-		await updateBackupSettings(env, input);
+		await updateBackupSettings(auth.env, input);
 		return NextResponse.json({ ok: true });
 	} catch {
-		return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+		return NextResponse.json({ error: "Could not save backup settings" }, { status: 500 });
 	}
 }
 
 export async function POST(request: Request) {
+	const auth = await authorizeBackupAdmin(request);
+	if (auth.error) return auth.error;
+	const { env, user } = auth;
+	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 	try {
-		const { env, user } = await requireAdmin(request);
-		const workflow = getBackupWorkflowBinding(env);
 		const backupId = await createBackupRecord(env, "manual", user.id);
-		try {
-			await workflow.create({
-				id: `database-backup-${backupId}`,
-				params: { backupId, force: true },
-			});
-		} catch (error) {
-			const message = error instanceof Error ? error.message : "Failed to start backup";
-			await getDb(env)
-				.update(backups)
-				.set({ status: "failed", error: message, completedAt: new Date() })
-				.where(eq(backups.id, backupId));
-			throw error;
-		}
-		return NextResponse.json({ backupId }, { status: 202 });
+		await runDatabaseBackup(env, backupId);
+		return NextResponse.json({ backupId });
 	} catch (error) {
-		const message = error instanceof Error ? error.message : "Failed to start backup";
-		const status = error instanceof BackupWorkflowUnavailableError ? 503 : 400;
-		return NextResponse.json({ error: message }, { status });
+		const message = error instanceof Error ? error.message : "Failed to run backup";
+		return NextResponse.json({ error: message }, { status: 400 });
 	}
 }
